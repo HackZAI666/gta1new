@@ -2,12 +2,13 @@
 <html>
 <head>
 <meta charset="utf-8">
-<title>My GTA Web</title>
+<title>My GTA Web (diagnose)</title>
 </head>
 <body>
 
-<canvas id="canvas" width="640" height="400"></canvas>
+<canvas id="canvas" width="640" height="400" style="border:1px solid #222"></canvas>
 
+<!-- 必要的库 -->
 <script src="browserfs.min.js"></script>
 <script src="jszip.min.js"></script>
 <script src="jszip_utils.min.js"></script>
@@ -15,17 +16,86 @@
 <script src="dosbox.js"></script>
 
 <script>
-var emulator = new Emulator(
-  document.querySelector("#canvas"),
-  null,
-  new DosBoxLoader(
-    DosBoxLoader.emulatorJS("dosbox.js"),
-    DosBoxLoader.mountZip("c", DosBoxLoader.fetchFile("GTA", "gta.zip")),
-    DosBoxLoader.startExe("gta.bat")
-  )
-);
+// ---- 小说明 ----
+// 这个脚本先 fetch gta.zip 并用 JSZip 列出所有条目，
+// 然后找出第一个 .bat 文件（会打印完整路径），
+// 最后用找到的路径去启动 DosBox。
+// 控制台（F12 → Console）会有详细日志，用它来诊断问题。
+// ------------------
 
-emulator.start();
+(async function() {
+  try {
+    console.log("[diagnose] 开始检测 gta.zip 可用性...");
+    // 1) 测试能否下载 gta.zip
+    const res = await fetch('gta.zip');
+    console.log("[diagnose] fetch('gta.zip') 返回 status:", res.status, res.statusText);
+    if (!res.ok) {
+      console.error("[diagnose] 无法下载 gta.zip —— 请检查路径/文件名/是否在服务器（不能用 file://）。");
+      return;
+    }
+
+    // 2) 把 zip 读成 arrayBuffer 并列出内部文件
+    const ab = await res.arrayBuffer();
+    const zip = await JSZip.loadAsync(ab);
+    const entries = Object.keys(zip.files);
+    console.log("[diagnose] gta.zip 内文件条目（共 " + entries.length + " 项）：");
+    entries.forEach((e,i) => console.log("  ", i, e));
+    
+    // 3) 尝试找到启动脚本：优先 .bat，再 .com，再 .exe
+    let startEntry = entries.find(n => n.toLowerCase().endsWith('.bat'))
+                  || entries.find(n => n.toLowerCase().endsWith('.com'))
+                  || entries.find(n => n.toLowerCase().endsWith('.exe'));
+    if (!startEntry) {
+      console.error("[diagnose] 未在 zip 中找到 .bat/.com/.exe 文件 —— DOSBox 无法启动游戏。");
+      return;
+    }
+    console.log("[diagnose] 选中启动文件（zip 内路径）:", startEntry);
+
+    // 4) 一些 zip 里会把文件放进文件夹 (例如 "gta_folder/run.bat")，
+    //    DosBox 在 mountZip 时会把 zip 的根当作 C:\\ 根，路径需要和 zip 内一致。
+    //    所以 startArg 用 startEntry（包含可能的路径）比较安全。
+    const startArg = startEntry; // 例如 "run.bat" 或 "gta/run.bat"
+
+    // 5) 创建并启动 emulator（把 startCmd 动态传进去）
+    console.log("[diagnose] 正在实例化 Emulator 并加载 zip，请耐心等待...");
+    const canvas = document.querySelector("#canvas");
+
+    // 创建 DosBoxLoader 实例的方式与原站类似
+    const dosboxEmuJS = DosBoxLoader.emulatorJS("dosbox.js"); // 本地或相对路径都行
+
+    // 我们使用 DosBoxLoader.fetchFile("GTA","gta.zip") 以保持和你现有 loader 的兼容性
+    const loader = new DosBoxLoader(
+      dosboxEmuJS,
+      // mountZip 的第一个参数是 盘符（例如 "c"）
+      DosBoxLoader.mountZip("c", DosBoxLoader.fetchFile("GTA", "gta.zip")),
+      // 注意这里把启动参数改成我们找到的 startArg（zip 内完整路径）
+      DosBoxLoader.startExe(startArg)
+    );
+
+    // 有些实现需要把 loader 放到 Emulator 构造里
+    const emulator = new Emulator(canvas, null, loader);
+
+    // 监听一些事件以便诊断
+    window.addEventListener('gameStarted', () => console.log("[diagnose] gameStarted 事件触发"));
+    window.addEventListener('gameFailed', (e) => console.error("[diagnose] gameFailed 事件:", e));
+    // loader / emulator 可能也会有 progress 事件 —— 监听控制台输出
+    if (typeof emulator.on === 'function') {
+      emulator.on('progress', p => console.log("[emulator progress]", p));
+    }
+
+    // 有的站点在 start 时传 waitAfterDownloading:false，试一下两种方式（先用 false）
+    emulator.start({ waitAfterDownloading: false });
+    console.log("[diagnose] emulator.start() 已调用");
+    
+    // 如果 20 秒内没有 gameStarted，再尝试打印说明
+    setTimeout(() => {
+      console.log("[diagnose] 20s 检查：如果游戏还没开始，请查看 Network/Console 错误（CORS / 404 / zip 内无正确文件 / 大小写不匹配）");
+    }, 20000);
+
+  } catch (err) {
+    console.error("[diagnose] 捕获到异常：", err);
+  }
+})();
 </script>
 
 </body>
